@@ -216,7 +216,7 @@ create_table() {
             colType
             return
         fi
-        read -rp "Is this column a primary key? [yes/no]: " PK
+        read -rp "Is this column a primary key? [Y/y or N/n]: " PK
         case "$PK" in
             [Yy])
                 colType
@@ -280,8 +280,7 @@ insert_into_table() {
             checkColname=$(awk 'BEGIN {FS=":"}{if (NR=='"$i"') print $1}' "$tName.attr")
             checkColType=$(awk 'BEGIN {FS=":"}{if (NR=='"$i"') print $2}' "$tName.attr")
             checkColPK=$(awk 'BEGIN {FS=":"}{if (NR=='"$i"') print $3}' "$tName.attr")
-            echo "Enter your record $checkColname:"
-            read -r record_
+            read -rp "Enter your record $checkColname:" record_
             if [[ "$checkColType" == 'int' ]]; then
                 while [[ ! "$record_" =~ ^[$regexNum]+$ ]]; do
                     echo "ERR [you must enter numbers only]"
@@ -305,16 +304,20 @@ insert_into_table() {
                     fi
                 done
             fi
-            record+=("$record_" ':')
+            if ((i < colNum)); then
+                record+="$record_:"
+            else
+                record+="$record_"
+            fi
             i=$((i + 1))
         done
-        echo "${record[@]}" >>"$tName"
+        echo -n "${record}" >>"$tName"
+        echo >>"$tName"
     }
 
-    echo "Enter table name:"
-    read -r tName
+    read -rp "Enter table name:" tName
     if [[ -e "$tName" ]]; then
-        declare -a record=()
+        declare -a record=""
         add_record
     else
         echo "Table doesn't exist."
@@ -339,7 +342,7 @@ select_from_table() {
     selectAll() {
         echo
         local line
-        line=$(awk -F: 'BEGIN { ORS=" : " }; { print $1 }' "$tName.attr")
+        line=$(awk -F: 'BEGIN { ORS=":" }; { print $1 }' "$tName.attr")
         echo "$line"
         cat "$tName"
         echo
@@ -353,7 +356,7 @@ select_from_table() {
         else
             echo
             local line
-            line=$(awk -F: 'BEGIN { ORS=" : " }; { print $1 }' "$tName.attr")
+            line=$(awk -F: 'BEGIN { ORS=":" }; { print $1 }' "$tName.attr")
             echo "$line"
             sed -n "${number_}p" "$tName"
             echo
@@ -372,7 +375,7 @@ select_from_table() {
         else
             echo
             local line
-            line=$(awk -F: 'BEGIN { ORS=" : " }; { print $1 }' "$tName.attr")
+            line=$(awk -F: 'BEGIN { ORS=":" }; { print $1 }' "$tName.attr")
             echo "$line"
             sed -n "${numStart},${numEnd}p" "$tName"
             echo
@@ -401,7 +404,7 @@ select_from_table() {
     esac
 }
 
-# ----------------------------------------------------------------------------- table: update (fixed: type = field 2, PK = field 3 in .attr)
+# ----------------------------------------------------------------------------- table: update
 update_table_rows() {
     local tName
     read -rp "Enter table name: " tName
@@ -417,17 +420,19 @@ update_table_rows() {
     local colNumber
     colNumber=$(awk 'END { print NR }' "$tName.attr")
     local found=false
-    local trimmer='^[ \t]+|[ \t]+$'
 
     local i=1
     while ((i <= colNumber)); do
         local validColumnName columnType columnPK
-        validColumnName=$(awk -F: -v row="$i" -v trim="$trimmer" 'NR == row { gsub(trim, "", $1); print $1 }' "$tName.attr")
-        columnType=$(awk -F: -v row="$i" -v trim="$trimmer" 'NR == row { gsub(trim, "", $2); print $2 }' "$tName.attr")
-        columnPK=$(awk -F: -v row="$i" -v trim="$trimmer" 'NR == row { gsub(trim, "", $3); print $3 }' "$tName.attr")
+        validColumnName=$(awk -F: 'NR == '"$i"' { print $1 }' "$tName.attr")
+        columnType=$(awk -F: 'NR == '"$i"' { print $2 }' "$tName.attr")
+        columnPK=$(awk -F: 'NR == '"$i"' { print $3 }' "$tName.attr")
 
         if [[ "$column_" == "$validColumnName" ]]; then
             found=true
+
+             local oldValue
+            read -rp "Enter the old value to replace: " oldValue
 
             local newValue
             read -rp "Enter your new value: " newValue
@@ -442,7 +447,7 @@ update_table_rows() {
                         echo "Error: primary key must be unique"
                         return 1
                     fi
-                done < <(awk -F: -v col="$i" -v trim="$trimmer" '{ gsub(trim, "", $col); print $col }' "$tName")
+                done < <(awk -F: '{ print $'"$i"' }' "$tName")
             fi
 
             if [[ "$columnType" == "int" ]]; then
@@ -457,23 +462,29 @@ update_table_rows() {
                 fi
             fi
 
-            local oldValue
-            read -rp "Enter the old value to replace: " oldValue
-
             local valueExists=false
             while IFS= read -r existingVal; do
                 if [[ "$oldValue" == "$existingVal" ]]; then
                     valueExists=true
                     break
                 fi
-            done < <(awk -F: -v col="$i" -v trim="$trimmer" '{ gsub(trim, "", $col); print $col }' "$tName")
+            done < <(awk -F: '{ print $'"$i"' }' "$tName")
 
             if ! $valueExists; then
                 echo "Error: old value '$oldValue' not found in column '$column_'"
                 return 1
             fi
 
-            sed -i '' "s/ $oldValue / $newValue /" "$tName"
+            # Use awk to properly replace the field value in the correct column
+            awk -F: -v col="$i" -v oldVal="$oldValue" -v newVal="$newValue" 'BEGIN {OFS=":"} {
+                for (j = 1; j <= NF; j++) {
+                    if (j == col && $j == oldVal) {
+                        $j = newVal
+                    }
+                }
+                print
+            }' "$tName" > "${tName}.tmp" && mv "${tName}.tmp" "$tName"
+            
             echo "Updated successfully."
             return
         fi
@@ -503,10 +514,8 @@ delete_from_table_rows() {
     }
 
     deleteFromTo() {
-        echo "Enter your start line number:"
-        read -r numStart
-        echo "Enter your end line number:"
-        read -r numEnd
+        read -rp "Enter your start line number:" numStart
+        read -rp "Enter your end line number:" numEnd
         if [[ ! "$numStart" =~ ^[0-9]+$ ]]; then
             echo "error"
         elif [[ ! "$numEnd" =~ ^[0-9]+$ ]]; then
@@ -528,8 +537,7 @@ delete_from_table_rows() {
     echo "  2) Delete by line number"
     echo "  3) Delete from line to line"
     echo "  0) Exit"
-    echo ":"
-    read -r option
+    read -rp ": " option
     case "$option" in
         1) deleteAll ;;
         2) deleteById ;;
