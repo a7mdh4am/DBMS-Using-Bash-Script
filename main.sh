@@ -414,8 +414,51 @@ update_table_rows() {
         return
     fi
 
+    # Find primary key column
+    local pkColumn pkColumnNum
+    pkColumn=$(awk -F: '$3 ~ /PK/ { print $1; exit }' "$tName.attr")
+    
+    if [[ -z "$pkColumn" ]]; then
+        echo "Error: table '$tName' does not have a primary key column."
+        return
+    fi
+
+    # Find primary key column number
+    local colNum=1
+    while IFS= read -r line; do
+        local cName
+        cName=$(echo "$line" | awk -F: '{ print $1 }')
+        if [[ "$cName" == "$pkColumn" ]]; then
+            pkColumnNum=$colNum
+            break
+        fi
+        ((colNum++))
+    done < "$tName.attr"
+
+    # Ask for row ID (primary key value)
+    local rowId
+    read -rp "Enter the ID (PRIMARY KEY) value: " rowId
+
+    # Find the row number with this ID
+    local rowNum
+    rowNum=$(awk -F: -v pk="$pkColumnNum" -v id="$rowId" '$pk == id {print NR; exit}' "$tName")
+    
+    if [[ -z "$rowNum" ]]; then
+        echo "Error: no record found with $pkColumn = '$rowId'"
+        return
+    fi
+
+    # Display the row
+    echo "Current row:"
+    local headerLine
+    headerLine=$(awk -F: 'BEGIN { ORS=":" } { print $1 }' "$tName.attr")
+    echo "$headerLine"
+    sed -n "${rowNum}p" "$tName"
+    echo
+
+    # Ask for column name to update
     local column_
-    read -rp "Enter your column name: " column_
+    read -rp "Enter column name to update: " column_
 
     local colNumber
     colNumber=$(awk 'END { print NR }' "$tName.attr")
@@ -431,25 +474,20 @@ update_table_rows() {
         if [[ "$column_" == "$validColumnName" ]]; then
             found=true
 
-             local oldValue
-            read -rp "Enter the old value to replace: " oldValue
+            # Get current value from the row
+            local currentValue
+            currentValue=$(sed -n "${rowNum}p" "$tName" | awk -F: '{print $'"$i"'}')
+            echo "Current value: $currentValue"
 
+            # Ask for new value
             local newValue
-            read -rp "Enter your new value: " newValue
+            read -rp "Enter new value: " newValue
             if [[ -z "$newValue" ]]; then
                 echo "Error: value cannot be empty"
                 return 1
             fi
 
-            if [[ "$columnPK" == "PK" ]]; then
-                while IFS= read -r existingVal; do
-                    if [[ "$newValue" == "$existingVal" ]]; then
-                        echo "Error: primary key must be unique"
-                        return 1
-                    fi
-                done < <(awk -F: '{ print $'"$i"' }' "$tName")
-            fi
-
+            # Validate type
             if [[ "$columnType" == "int" ]]; then
                 if [[ ! "$newValue" =~ ^[0-9]+$ ]]; then
                     echo "Error: numbers only for int column"
@@ -462,30 +500,19 @@ update_table_rows() {
                 fi
             fi
 
-            local valueExists=false
-            while IFS= read -r existingVal; do
-                if [[ "$oldValue" == "$existingVal" ]]; then
-                    valueExists=true
-                    break
-                fi
-            done < <(awk -F: '{ print $'"$i"' }' "$tName")
-
-            if ! $valueExists; then
-                echo "Error: old value '$oldValue' not found in column '$column_'"
-                return 1
+            # Check uniqueness for primary key
+            if [[ "$columnPK" == "PK" ]]; then
+                while IFS= read -r existingVal; do
+                    if [[ "$newValue" == "$existingVal" && "$newValue" != "$currentValue" ]]; then
+                        echo "Error: primary key must be unique"
+                        return 1
+                    fi
+                done < <(awk -F: '{ print $'"$i"' }' "$tName")
             fi
 
-            # Use awk to properly replace the field value in the correct column
-            awk -F: -v col="$i" -v oldVal="$oldValue" -v newVal="$newValue" 'BEGIN {OFS=":"} {
-                for (j = 1; j <= NF; j++) {
-                    if (j == col && $j == oldVal) {
-                        $j = newVal
-                    }
-                }
-                print
-            }' "$tName" > "${tName}.tmp" && mv "${tName}.tmp" "$tName"
+            sed -i '' "${rowNum}s/^.*$/$(sed -n "${rowNum}p" "$tName" | awk -F: -v col="$i" -v newVal="$newValue" 'BEGIN{OFS=":"} {$col=newVal; print}')/" "$tName"
             
-            echo "Updated successfully."
+            echo "Row updated successfully."
             return
         fi
         ((i++))
